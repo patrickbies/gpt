@@ -1,13 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
-project(bpe CXX)
+project(gpt CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # lets VS Code / clangd find your headers
 
-# Picks up every .cpp in this folder, including new ones, on each build.
-# shortcut: top-level folder only; if you move code into src/, change to src/*.cpp
-file(GLOB SOURCES CONFIGURE_DEPENDS *.cpp)
+# With no build type CMake passes no -O flag, and training runs ~10x slower.
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
 
-add_executable(bpe ${SOURCES})
-target_compile_options(bpe PRIVATE -Wall -Wextra)
+# Picks up every .cpp in src/, including new ones, on each build.
+file(GLOB SOURCES CONFIGURE_DEPENDS src/*.cpp)
+
+add_executable(gpt ${SOURCES})
+target_compile_options(gpt PRIVATE -Wall -Wextra)
