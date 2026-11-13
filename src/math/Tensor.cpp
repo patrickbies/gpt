@@ -5,6 +5,7 @@
 #include <functional>
 #include <numeric>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 static size_t product(const Shape &shape)
@@ -219,7 +220,7 @@ Tensor Tensor::reshape(const Shape &shape) const
     Tensor out = contiguous();
     out.shape_ = shape;
     out.strides_ = contiguous_strides(shape);
-    return out;
+    return record(out, {*this}, [in = shape_](const Tensor &g) { return vector{g.reshape(in)}; });
 }
 
 Tensor Tensor::transpose(int dim1, int dim2) const
@@ -230,7 +231,7 @@ Tensor Tensor::transpose(int dim1, int dim2) const
     Tensor out = *this;
     swap(out.shape_[a], out.shape_[b]);
     swap(out.strides_[a], out.strides_[b]);
-    return out;
+    return record(out, {*this}, [dim1, dim2](const Tensor &g) { return vector{g.transpose(dim1, dim2)}; });
 }
 
 Tensor Tensor::contiguous() const
@@ -250,7 +251,7 @@ Tensor Tensor::clone() const
     walk(shape_, strides_, offset_, out.strides_, 0,
          [&](size_t i, size_t p, size_t) { dst[i] = src[p]; });
 
-    return out;
+    return record(out, {*this}, [](const Tensor &g) { return vector{g}; });
 }
 
 // Elementwise arithmetic
@@ -274,10 +275,30 @@ Tensor Tensor::zip(const Tensor &rhs, F op) const
     return out;
 }
 
-Tensor Tensor::operator+(const Tensor &rhs) const { return zip(rhs, plus<float>()); }
-Tensor Tensor::operator-(const Tensor &rhs) const { return zip(rhs, minus<float>()); }
-Tensor Tensor::operator*(const Tensor &rhs) const { return zip(rhs, multiplies<float>()); }
-Tensor Tensor::operator/(const Tensor &rhs) const { return zip(rhs, divides<float>()); }
+// Grads come back in the broadcast shape; backward() sums them down to each input's shape.
+Tensor Tensor::operator+(const Tensor &rhs) const
+{
+    return record(zip(rhs, plus<float>()), {*this, rhs}, [](const Tensor &g) { return vector{g, g}; });
+}
+
+Tensor Tensor::operator-(const Tensor &rhs) const
+{
+    return record(zip(rhs, minus<float>()), {*this, rhs}, [](const Tensor &g) { return vector{g, -g}; });
+}
+
+Tensor Tensor::operator*(const Tensor &rhs) const
+{
+    return record(zip(rhs, multiplies<float>()), {*this, rhs},
+                  [a = *this, b = rhs](const Tensor &g) { return vector{g * b, g * a}; });
+}
+
+Tensor Tensor::operator/(const Tensor &rhs) const
+{
+    return record(zip(rhs, divides<float>()), {*this, rhs},
+                  [a = *this, b = rhs](const Tensor &g) { return vector{g / b, -g * a / (b * b)}; });
+}
+
+// Unary minus, scalar ops and mean() are built from the ops above, so they get grads for free.
 Tensor Tensor::operator-() const { return *this * -1.0f; }
 
 // Scalars are 0-d tensors, which broadcast against any shape.
@@ -337,7 +358,8 @@ Tensor Tensor::matmul(const Tensor &rhs) const
                  }
          });
 
-    return out;
+    return record(out, {*this, rhs}, [a = *this, b = rhs](const Tensor &g)
+                  { return vector{g.matmul(b.transpose(-1, -2)), a.transpose(-1, -2).matmul(g)}; });
 }
 
 // Reductions
@@ -346,7 +368,8 @@ Tensor Tensor::sum() const
 {
     Tensor c = contiguous();
     const float *p = c.storage_->data() + c.offset_;
-    return Tensor(Shape{}, {accumulate(p, p + c.numel(), 0.0f)});
+    Tensor out(Shape{}, {accumulate(p, p + c.numel(), 0.0f)});
+    return record(out, {*this}, [in = shape_](const Tensor &g) { return vector{zeros(in) + g}; });
 }
 
 Tensor Tensor::sum(int dim, bool keepdim) const
@@ -365,13 +388,122 @@ Tensor Tensor::sum(int dim, bool keepdim) const
     walk(shape_, strides_, offset_, broadcast_strides(kept, out.strides_, shape_), 0,
          [&](size_t, size_t p, size_t q) { dst[q] += src[p]; });
 
+    Shape shape = kept;
     if (!keepdim)
-        kept.erase(kept.begin() + d);
+        shape.erase(shape.begin() + d);
 
-    return out.reshape(kept);
+    return record(out.reshape(shape), {*this}, [in = shape_, kept](const Tensor &g)
+                  { return vector{zeros(in) + g.reshape(kept)}; });
 }
 
 Tensor Tensor::mean(int dim, bool keepdim) const
 {
     return sum(dim, keepdim) / float(shape_[normalize_dim(dim, ndim())]);
+}
+
+// Autograd
+
+// shortcut: one global flag, not thread-safe; make it thread_local if training goes multi-threaded.
+static bool grad_enabled = true;
+
+NoGrad::NoGrad() : prev_(grad_enabled) { grad_enabled = false; }
+NoGrad::~NoGrad() { grad_enabled = prev_; }
+
+Tensor Tensor::record(Tensor out, vector<Tensor> inputs, function<vector<Tensor>(const Tensor &)> backward)
+{
+    out.node_ = nullptr; // views start as a copy of their input and must not inherit its node
+
+    if (grad_enabled && any_of(inputs.begin(), inputs.end(), [](const Tensor &t) { return t.node_ != nullptr; }))
+        out.node_ = make_shared<Node>(Node{Tensor(), std::move(inputs), std::move(backward)});
+
+    return out;
+}
+
+// Undoes broadcasting: sums g over the leading dims and the dims that were 1 in `shape`.
+static Tensor sum_to(Tensor g, const Shape &shape)
+{
+    while (g.ndim() > shape.size())
+        g = g.sum(0);
+
+    for (size_t i = 0; i < shape.size(); i++)
+        if (shape[i] == 1 && g.shape()[i] != 1)
+            g = g.sum(int(i), true);
+
+    return g;
+}
+
+// A tensor used twice gets the sum of both grads. Leaf grads get their own contiguous storage
+// so an optimizer can update them in place without touching another tensor's grad.
+static void add_grad(Node &n, const Tensor &g)
+{
+    if (n.grad.defined())
+        n.grad = n.grad + g;
+    else
+        n.grad = n.backward ? g : g.clone();
+}
+
+Tensor &Tensor::requires_grad()
+{
+    if (!defined())
+        throw logic_error("Undefined tensor");
+
+    if (!node_ || node_->backward) // an existing leaf keeps its node, which its copies share
+        node_ = make_shared<Node>();
+
+    return *this;
+}
+
+Tensor Tensor::grad() const
+{
+    return node_ ? node_->grad : Tensor();
+}
+
+void Tensor::zero_grad()
+{
+    if (node_)
+        node_->grad = Tensor();
+}
+
+Tensor Tensor::detach() const
+{
+    Tensor out = *this;
+    out.node_ = nullptr;
+    return out;
+}
+
+void Tensor::backward()
+{
+    if (!node_)
+        throw logic_error("backward() on a tensor that does not require grad");
+
+    // Topological order: every node comes after all of its inputs.
+    vector<Node *> order;
+    unordered_set<Node *> seen;
+    function<void(Node *)> visit = [&](Node *n)
+    {
+        if (!seen.insert(n).second)
+            return;
+        for (const Tensor &in : n->inputs)
+            if (in.node_)
+                visit(in.node_.get());
+        order.push_back(n);
+    };
+    visit(node_.get());
+
+    NoGrad no_grad; // grad math must not build a graph of its own
+    add_grad(*node_, ones(shape_));
+
+    for (auto it = order.rbegin(); it != order.rend(); ++it)
+    {
+        Node &n = **it;
+        if (!n.backward)
+            continue;
+
+        vector<Tensor> grads = n.backward(n.grad);
+        n.grad = Tensor(); // non-leaf grads are consumed once; dropping them frees activation-sized memory
+
+        for (size_t i = 0; i < grads.size(); i++)
+            if (n.inputs[i].node_)
+                add_grad(*n.inputs[i].node_, sum_to(grads[i], n.inputs[i].shape_));
+    }
 }

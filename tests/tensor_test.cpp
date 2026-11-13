@@ -1,10 +1,52 @@
 // Release builds define NDEBUG; keep asserts on.
 #undef NDEBUG
 #include <cassert>
+#include <cmath>
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 
 #include "../src/math/Tensor.h"
+
+using Inputs = const vector<Tensor> &;
+
+// Compares autograd against central differences for every element of every input.
+static void gradcheck(const char *name, const function<Tensor(Inputs)> &f, vector<Tensor> xs)
+{
+    Tensor w = Tensor::randn(f(xs).shape()); // random weights, so a wrong grad can't hide behind all-ones
+    auto loss = [&] { return (f(xs) * w).sum(); };
+
+    for (Tensor &x : xs)
+        x.requires_grad();
+    loss().backward();
+
+    NoGrad no_grad;
+    const float eps = 1e-3f;
+
+    for (size_t k = 0; k < xs.size(); k++)
+    {
+        assert(xs[k].grad().shape() == xs[k].shape());
+        Tensor flat = xs[k].reshape({xs[k].numel()}); // view: writes go to xs[k]
+        Tensor g = xs[k].grad().reshape({xs[k].numel()});
+
+        for (size_t i = 0; i < flat.numel(); i++)
+        {
+            float v = flat.at({i});
+            flat.at({i}) = v + eps;
+            float up = loss().at({});
+            flat.at({i}) = v - eps;
+            float down = loss().at({});
+            flat.at({i}) = v;
+
+            float num = (up - down) / (2 * eps), got = g.at({i});
+            if (fabs(num - got) > 1e-2f * (1 + fabs(num)))
+            {
+                printf("gradcheck %s: input %zu[%zu] autograd %g vs numeric %g\n", name, k, i, got, num);
+                assert(false);
+            }
+        }
+    }
+}
 
 int main()
 {
@@ -43,6 +85,42 @@ int main()
     Tensor mu = a.mean(-1, true);
     assert(mu.shape() == Shape({2, 1}) && mu.at({1, 0}) == 5);
     assert(t.sum(0).at({1}) == 15);
+
+    // autograd: every op, with broadcasting on both sides
+    Tensor pos = Tensor::randn({2, 1}) * 0.1f + 2.0f; // denominators away from 0
+    gradcheck("add", [](Inputs x) { return x[0] + x[1]; }, {Tensor::randn({3, 1}), Tensor::randn({4})});
+    gradcheck("sub", [](Inputs x) { return x[0] - x[1]; }, {Tensor::randn({4}), Tensor::randn({3, 1})});
+    gradcheck("mul", [](Inputs x) { return x[0] * x[1]; }, {Tensor::randn({2, 3}), Tensor::randn({3})});
+    gradcheck("div", [](Inputs x) { return x[0] / x[1]; }, {Tensor::randn({2, 3}), pos});
+    gradcheck("scalar", [](Inputs x) { return 2.0f * x[0] - 1.0f + -x[0] / 4.0f + 1.0f / x[1]; },
+              {Tensor::randn({2, 1}), pos});
+    gradcheck("matmul", [](Inputs x) { return x[0].matmul(x[1]); }, {Tensor::randn({2, 3}), Tensor::randn({3, 4})});
+    gradcheck("batched matmul", [](Inputs x) { return x[0].matmul(x[1]); },
+              {Tensor::randn({4, 2, 3}), Tensor::randn({3, 5})});
+    gradcheck("transposed matmul", [](Inputs x) { return x[0].transpose(0, 1).matmul(x[1]); },
+              {Tensor::randn({3, 2}), Tensor::randn({2, 3, 2})});
+    gradcheck("sum", [](Inputs x) { return x[0].sum(); }, {Tensor::randn({2, 3})});
+    gradcheck("sum dim", [](Inputs x) { return x[0].sum(0); }, {Tensor::randn({2, 3})});
+    gradcheck("mean", [](Inputs x) { return x[0].mean(-1, true); }, {Tensor::randn({2, 3})});
+    gradcheck("reshape", [](Inputs x) { return x[0].transpose(0, 1).reshape({6}); }, {Tensor::randn({2, 3})});
+    gradcheck("contiguous", [](Inputs x) { return x[0].transpose(0, 1).contiguous().sum(1); }, {Tensor::randn({2, 3})});
+    gradcheck("reuse", [](Inputs x) { return x[0] * x[0] + x[0].matmul(x[1]).sum(-1, true); },
+              {Tensor::randn({2, 3}), Tensor::randn({3, 4})});
+
+    // copies of a leaf share its grad; grads accumulate until zero_grad; NoGrad records nothing
+    Tensor w = Tensor::ones({2}).requires_grad();
+    Tensor w2 = w;
+    (w * 3.0f).backward();
+    (w * 3.0f).backward();
+    assert(w2.grad().at({1}) == 6);
+    w2.zero_grad();
+    assert(!w.grad().defined());
+    {
+        NoGrad no_grad;
+        threw = false;
+        try { (w * 3.0f).backward(); } catch (const logic_error &) { threw = true; }
+        assert(threw);
+    }
 
     puts("tensor tests passed");
 }
