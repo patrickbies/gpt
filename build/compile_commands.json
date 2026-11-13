@@ -1,0 +1,8 @@
+[
+{
+  "directory": "/Users/patrick.bies/workspace/bpe/build",
+  "command": "/usr/bin/c++   -std=gnu++20 -arch arm64 -Wall -Wextra -o CMakeFiles/bpe.dir/main.cpp.o -c /Users/patrick.bies/workspace/bpe/main.cpp",
+  "file": "/Users/patrick.bies/workspace/bpe/main.cpp",
+  "output": "CMakeFiles/bpe.dir/main.cpp.o"
+}
+]
