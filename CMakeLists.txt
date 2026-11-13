@@ -10,8 +10,8 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Picks up every .cpp in src/, including new ones, on each build.
-file(GLOB SOURCES CONFIGURE_DEPENDS src/*.cpp)
+# Picks up every .cpp under src/ (subfolders too), including new ones, on each build.
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 
 add_executable(gpt ${SOURCES})
 target_compile_options(gpt PRIVATE -Wall -Wextra)

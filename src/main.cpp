@@ -1,4 +1,4 @@
-#include "bpe.h"
+#include "bpe/bpe.h"
 
 int main()
 {
