@@ -33,6 +33,11 @@ public:
         train(string(istreambuf_iterator<char>(in), {}));
     }
 
+    // load merges written by save()
+    BPETokenizer(const string &path);
+    void save(const string &path) const;
+    void print_vocab() const;
+
     vector<uint32_t> encode(const string &text);
     string decode(vector<uint32_t> tokens);
 
