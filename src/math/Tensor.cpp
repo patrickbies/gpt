@@ -1,4 +1,8 @@
 #include "Tensor.h"
+#include "Random.h"
+
+#include <stdexcept>
+#include <utility>
 
 Tensor::Tensor(const Shape& shape)
     : shape_(shape), strides_(shape.size())
@@ -37,7 +41,10 @@ Tensor Tensor::ones(const Shape& shape)
 
 Tensor Tensor::randn(const Shape& shape)
 {
-    
+    Tensor e = Tensor(shape);
+    normal_distribution<float> dist(0.0f, 1.0f);
+    for (auto& a : *e.storage_) a = dist(Random::engine());
+    return e;
 }
 
 
@@ -88,4 +95,33 @@ bool Tensor::is_contiguous() const noexcept
 bool Tensor::defined() const noexcept
 {
     return storage_ != nullptr;
+}
+
+const float& Tensor::at(initializer_list<size_t> indices) const
+{
+    if (!defined())
+        throw logic_error("Undefined tensor");
+
+    if (indices.size() != shape_.size())
+        throw invalid_argument("Number of indices does not match tensor rank");
+
+    size_t pos = offset_;
+    size_t dim = 0;
+
+    for (size_t i : indices)
+    {
+        if (i >= shape_[dim])
+            throw out_of_range("Tensor index out of range");
+
+        pos += i * strides_[dim++];
+    }
+
+    return (*storage_)[pos];
+}
+
+float& Tensor::at(initializer_list<size_t> indices)
+{
+    return const_cast<float&>(
+        as_const(*this).at(indices)
+    );
 }
