@@ -1,3 +1,0 @@
-/Users/patrick.bies/workspace/bpe/build/CMakeFiles/bpe.dir
-/Users/patrick.bies/workspace/bpe/build/CMakeFiles/edit_cache.dir
-/Users/patrick.bies/workspace/bpe/build/CMakeFiles/rebuild_cache.dir
