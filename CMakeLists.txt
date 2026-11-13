@@ -15,3 +15,6 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 
 add_executable(gpt ${SOURCES})
 target_compile_options(gpt PRIVATE -Wall -Wextra)
+
+add_executable(tensor_test tests/tensor_test.cpp src/math/Tensor.cpp)
+target_compile_options(tensor_test PRIVATE -Wall -Wextra)

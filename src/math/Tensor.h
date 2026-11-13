@@ -60,6 +60,10 @@ public:
     Tensor mean(int dim, bool keepdim = false) const;
 
 private:
+    // Broadcasting elementwise op shared by + - * /
+    template <class F>
+    Tensor zip(const Tensor& rhs, F op) const;
+
     std::shared_ptr<std::vector<float>> storage_;
     Shape shape_;
     Shape strides_;
