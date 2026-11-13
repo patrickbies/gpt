@@ -106,6 +106,16 @@ int main()
     gradcheck("contiguous", [](Inputs x) { return x[0].transpose(0, 1).contiguous().sum(1); }, {Tensor::randn({2, 3})});
     gradcheck("reuse", [](Inputs x) { return x[0] * x[0] + x[0].matmul(x[1]).sum(-1, true); },
               {Tensor::randn({2, 3}), Tensor::randn({3, 4})});
+    gradcheck("exp", [](Inputs x) { return x[0].exp(); }, {Tensor::randn({2, 3})});
+    gradcheck("log", [](Inputs x) { return x[0].log(); }, {pos});
+    gradcheck("sqrt", [](Inputs x) { return x[0].sqrt(); }, {pos});
+    gradcheck("pow", [](Inputs x) { return x[0].pow(3.0f) + x[1].pow(-1.5f); }, {Tensor::randn({2, 3}), pos});
+    gradcheck("tanh", [](Inputs x) { return x[0].tanh(); }, {Tensor::randn({2, 3})});
+    gradcheck("max", [](Inputs x) { return x[0].max(1) + x[0].max(0, true).sum(); }, {Tensor::randn({3, 4})});
+    gradcheck("softmax", [](Inputs x) { return x[0].softmax() + x[0].softmax(0); }, {Tensor::randn({3, 4})});
+    gradcheck("log softmax", [](Inputs x) { return x[0].softmax().log(); }, {Tensor::randn({3, 4})});
+    Tensor causal({3, 3}, {0, -INFINITY, -INFINITY, 0, 0, -INFINITY, 0, 0, 0});
+    gradcheck("masked softmax", [&](Inputs x) { return (x[0] + causal).softmax(); }, {Tensor::randn({2, 3, 3})});
 
     // copies of a leaf share its grad; grads accumulate until zero_grad; NoGrad records nothing
     Tensor w = Tensor::ones({2}).requires_grad();
@@ -121,6 +131,24 @@ int main()
         try { (w * 3.0f).backward(); } catch (const logic_error &) { threw = true; }
         assert(threw);
     }
+
+    // in-place writes to a tensor backward still needs are caught; writes to ones it doesn't need are fine
+    auto throws = [](auto f) { try { f(); } catch (const logic_error &) { return true; } return false; };
+    Tensor v = Tensor::randn({3}).requires_grad();
+    Tensor ev = v.exp();
+    ev.at({0}) = 0; // exp saves its output
+    assert(throws([&] { ev.sum().backward(); }));
+    Tensor vv = v * v;
+    v.at({1}) = 2; // mul saves its inputs
+    assert(throws([&] { vv.sum().backward(); }));
+    Tensor v1 = v + 1.0f;
+    v.at({2}) = 3; // add saves nothing
+    assert(!throws([&] { v1.sum().backward(); }));
+
+    // zero-sized dims: mean over one throws, softmax passes it through
+    assert(throws([] { Tensor::zeros({2, 0}).mean(1); }));
+    assert(Tensor::zeros({0, 3}).mean(1).shape() == Shape({0}));
+    assert(Tensor::zeros({2, 0}).softmax().shape() == Shape({2, 0}));
 
     puts("tensor tests passed");
 }

@@ -2,6 +2,8 @@
 #include "Random.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include <numeric>
 #include <stdexcept>
@@ -97,8 +99,25 @@ static void walk(const Shape &shape, const Shape &sa, size_t pa, const Shape &sb
     }
 }
 
+struct Tensor::Saved
+{
+    Tensor t;
+    size_t version;
+
+    Saved(const Tensor &t) : t(t), version(*t.version_) {}
+
+    const Tensor &get() const
+    {
+        if (*t.version_ != version)
+            throw logic_error("backward(): a tensor it needs was modified in place after the forward pass "
+                              "(non-const at() counts as a write; read through a const Tensor)");
+        return t;
+    }
+};
+
 Tensor::Tensor(const Shape &shape)
-    : storage_(make_shared<vector<float>>(product(shape))), shape_(shape), strides_(contiguous_strides(shape))
+    : storage_(make_shared<vector<float>>(product(shape))), version_(make_shared<size_t>(0)), shape_(shape),
+      strides_(contiguous_strides(shape))
 {
 }
 
@@ -205,8 +224,9 @@ const float &Tensor::at(initializer_list<size_t> indices) const
 
 float &Tensor::at(initializer_list<size_t> indices)
 {
-    return const_cast<float &>(
-        as_const(*this).at(indices));
+    float &x = const_cast<float &>(as_const(*this).at(indices));
+    ++*version_;
+    return x;
 }
 
 // Views / copies
@@ -239,7 +259,8 @@ Tensor Tensor::contiguous() const
     return is_contiguous() ? *this : clone();
 }
 
-Tensor Tensor::clone() const
+template <class F>
+Tensor Tensor::map(F op) const
 {
     if (!defined())
         throw logic_error("Undefined tensor");
@@ -249,9 +270,14 @@ Tensor Tensor::clone() const
     const float *src = storage_->data();
 
     walk(shape_, strides_, offset_, out.strides_, 0,
-         [&](size_t i, size_t p, size_t) { dst[i] = src[p]; });
+         [&](size_t i, size_t p, size_t) { dst[i] = op(src[p]); });
 
-    return record(out, {*this}, [](const Tensor &g) { return vector{g}; });
+    return out;
+}
+
+Tensor Tensor::clone() const
+{
+    return record(map([](float x) { return x; }), {*this}, [](const Tensor &g) { return vector{g}; });
 }
 
 // Elementwise arithmetic
@@ -289,13 +315,17 @@ Tensor Tensor::operator-(const Tensor &rhs) const
 Tensor Tensor::operator*(const Tensor &rhs) const
 {
     return record(zip(rhs, multiplies<float>()), {*this, rhs},
-                  [a = *this, b = rhs](const Tensor &g) { return vector{g * b, g * a}; });
+                  [a = Saved(*this), b = Saved(rhs)](const Tensor &g) { return vector{g * b.get(), g * a.get()}; });
 }
 
 Tensor Tensor::operator/(const Tensor &rhs) const
 {
     return record(zip(rhs, divides<float>()), {*this, rhs},
-                  [a = *this, b = rhs](const Tensor &g) { return vector{g / b, -g * a / (b * b)}; });
+                  [a = Saved(*this), b = Saved(rhs)](const Tensor &g)
+                  {
+                      const Tensor &x = a.get(), &y = b.get();
+                      return vector{g / y, -g * x / (y * y)};
+                  });
 }
 
 // Unary minus, scalar ops and mean() are built from the ops above, so they get grads for free.
@@ -358,8 +388,8 @@ Tensor Tensor::matmul(const Tensor &rhs) const
                  }
          });
 
-    return record(out, {*this, rhs}, [a = *this, b = rhs](const Tensor &g)
-                  { return vector{g.matmul(b.transpose(-1, -2)), a.transpose(-1, -2).matmul(g)}; });
+    return record(out, {*this, rhs}, [a = Saved(*this), b = Saved(rhs)](const Tensor &g)
+                  { return vector{g.matmul(b.get().transpose(-1, -2)), a.get().transpose(-1, -2).matmul(g)}; });
 }
 
 // Reductions
@@ -398,13 +428,115 @@ Tensor Tensor::sum(int dim, bool keepdim) const
 
 Tensor Tensor::mean(int dim, bool keepdim) const
 {
-    return sum(dim, keepdim) / float(shape_[normalize_dim(dim, ndim())]);
+    size_t n = shape_[normalize_dim(dim, ndim())];
+    if (n == 0) // PyTorch returns NaN here; throwing stops it from spreading silently through training
+        throw invalid_argument("mean over a zero-sized dimension");
+
+    return sum(dim, keepdim) / float(n);
+}
+
+Tensor Tensor::max(int dim, bool keepdim) const
+{
+    if (!defined())
+        throw logic_error("Undefined tensor");
+
+    size_t d = normalize_dim(dim, ndim());
+    if (shape_[d] == 0)
+        throw invalid_argument("max over a zero-sized dimension");
+
+    Shape kept = shape_;
+    kept[d] = 1;
+
+    Tensor out(kept);
+    vector<size_t> arg(product(kept), SIZE_MAX); // row-major index in *this of each max
+    float *dst = out.storage_->data();
+    const float *src = storage_->data();
+
+    walk(shape_, strides_, offset_, broadcast_strides(kept, out.strides_, shape_), 0,
+         [&](size_t i, size_t p, size_t q)
+         {
+             if (arg[q] == SIZE_MAX || src[p] > dst[q]) // ties go to the first max
+             {
+                 dst[q] = src[p];
+                 arg[q] = i;
+             }
+         });
+
+    Shape shape = kept;
+    if (!keepdim)
+        shape.erase(shape.begin() + d);
+
+    // The whole grad goes to the element that won.
+    return record(out.reshape(shape), {*this}, [in = shape_, kept, arg = std::move(arg)](const Tensor &g)
+                  {
+                      Tensor gx = zeros(in);
+                      Tensor gk = g.reshape(kept); // reshape always returns a contiguous tensor
+                      for (size_t q = 0; q < arg.size(); q++)
+                          (*gx.storage_)[arg[q]] = (*gk.storage_)[gk.offset_ + q];
+                      return vector{gx};
+                  });
+}
+
+// Elementwise math. Rules that need the output save `y` before record() attaches its node, so the
+// closure never points back at its own node (that cycle would leak the whole graph).
+
+Tensor Tensor::exp() const
+{
+    Tensor y = map([](float x) { return std::exp(x); });
+    return record(y, {*this}, [y = Saved(y)](const Tensor &g) { return vector{g * y.get()}; });
+}
+
+Tensor Tensor::log() const
+{
+    return record(map([](float x) { return std::log(x); }), {*this},
+                  [x = Saved(*this)](const Tensor &g) { return vector{g / x.get()}; });
+}
+
+Tensor Tensor::sqrt() const
+{
+    Tensor y = map([](float x) { return std::sqrt(x); });
+    return record(y, {*this}, [y = Saved(y)](const Tensor &g) { return vector{g / (y.get() * 2.0f)}; });
+}
+
+Tensor Tensor::pow(float exponent) const
+{
+    return record(map([exponent](float x) { return std::pow(x, exponent); }), {*this},
+                  [x = Saved(*this), exponent](const Tensor &g)
+                  { return vector{g * x.get().pow(exponent - 1) * exponent}; });
+}
+
+Tensor Tensor::tanh() const
+{
+    Tensor y = map([](float x) { return std::tanh(x); });
+    return record(y, {*this}, [y = Saved(y)](const Tensor &g)
+                  { return vector{g * (1.0f - y.get() * y.get())}; });
+}
+
+// One graph node with a hand-written backward, instead of the five that composing ops would record.
+Tensor Tensor::softmax(int dim) const
+{
+    size_t d = normalize_dim(dim, ndim());
+    if (shape_[d] == 0)
+        return clone(); // nothing to normalize
+
+    Tensor y;
+    {
+        NoGrad no_grad;
+        Tensor e = (*this - max(dim, true)).exp(); // subtracting the max keeps exp from overflowing
+        y = e / e.sum(dim, true);
+    }
+
+    return record(y, {*this}, [y = Saved(y), dim](const Tensor &g)
+                  {
+                      const Tensor &s = y.get();
+                      return vector{s * (g - (g * s).sum(dim, true))};
+                  });
 }
 
 // Autograd
 
-// shortcut: one global flag, not thread-safe; make it thread_local if training goes multi-threaded.
-static bool grad_enabled = true;
+// Per thread, like PyTorch: a new thread starts with grad mode on.
+static thread_local bool grad_enabled = true;
 
 NoGrad::NoGrad() : prev_(grad_enabled) { grad_enabled = false; }
 NoGrad::~NoGrad() { grad_enabled = prev_; }

@@ -32,7 +32,7 @@ public:
     bool is_contiguous() const noexcept;
     bool defined() const noexcept;
 
-    // Indexing
+    // Indexing. Non-const at() counts as an in-place write, even when the caller only reads.
     float &at(initializer_list<size_t> indices);
     const float &at(initializer_list<size_t> indices) const;
 
@@ -88,11 +88,19 @@ private:
     template <class F>
     Tensor zip(const Tensor &rhs, F op) const;
 
+    // Elementwise op on one tensor; the result is contiguous.
+    template <class F>
+    Tensor map(F op) const;
+
+    // A tensor kept for backward; throws if it was written in place after being saved.
+    struct Saved;
+
     // Attaches a graph node to `out` if grad mode is on and any input requires grad.
     static Tensor record(Tensor out, vector<Tensor> inputs,
                          function<vector<Tensor>(const Tensor &)> backward);
 
     std::shared_ptr<std::vector<float>> storage_;
+    std::shared_ptr<size_t> version_; // bumped by in-place writes; shared by every view of the storage
     std::shared_ptr<Node> node_;
     Shape shape_;
     Shape strides_;
