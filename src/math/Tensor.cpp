@@ -429,7 +429,7 @@ Tensor Tensor::sum(int dim, bool keepdim) const
 Tensor Tensor::mean(int dim, bool keepdim) const
 {
     size_t n = shape_[normalize_dim(dim, ndim())];
-    if (n == 0) // PyTorch returns NaN here; throwing stops it from spreading silently through training
+    if (n == 0)
         throw invalid_argument("mean over a zero-sized dimension");
 
     return sum(dim, keepdim) / float(n);

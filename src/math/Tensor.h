@@ -92,7 +92,7 @@ private:
     template <class F>
     Tensor map(F op) const;
 
-    // A tensor kept for backward; throws if it was written in place after being saved.
+    // A tensor kept for backward, throws if it was written in place after being saved.
     struct Saved;
 
     // Attaches a graph node to `out` if grad mode is on and any input requires grad.
@@ -100,7 +100,7 @@ private:
                          function<vector<Tensor>(const Tensor &)> backward);
 
     std::shared_ptr<std::vector<float>> storage_;
-    std::shared_ptr<size_t> version_; // bumped by in-place writes; shared by every view of the storage
+    std::shared_ptr<size_t> version_;
     std::shared_ptr<Node> node_;
     Shape shape_;
     Shape strides_;
