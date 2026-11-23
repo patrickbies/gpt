@@ -1,4 +1,7 @@
 #include "bpe/bpe.h"
+#include "nn/Sequential.h"
+#include "nn/layers/Activation.h"
+#include "nn/layers/Linear.h"
 
 constexpr int VOCAB_SIZE = 1024;
 static_assert(VOCAB_SIZE <= 65536, "train.bin/val.bin store tokens as uint16_t");
@@ -63,6 +66,10 @@ int main(int argc, char **argv)
         cerr << "error: " << e.what() << '\n';
         return 1;
     }
+
+    // Test nn: 
+
+    Sequential network({});
 }
 
 static void roundtrip_test(BPETokenizer &tokenizer)

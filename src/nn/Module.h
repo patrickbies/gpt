@@ -7,6 +7,8 @@ class Module {
 public:
     virtual ~Module() = default;
 
+    virtual Tensor forward(const Tensor& x) = 0;
+
     virtual void collect_parameters(std::vector<Tensor*>& out) = 0;
 
     std::vector<Tensor*> parameters()

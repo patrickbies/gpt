@@ -512,6 +512,13 @@ Tensor Tensor::tanh() const
                   { return vector{g * (1.0f - y.get() * y.get())}; });
 }
 
+Tensor Tensor::relu() const
+{
+    Tensor y = map([](float x) { return std::max(x, 0.0f); });
+    return record(y, {*this}, [y = Saved(y)](const Tensor &g)
+                  { return vector{g * y.get().map([](float a) { return a > 0 ? 1.0f : 0.0f; })}; });
+}
+
 // One graph node with a hand-written backward, instead of the five that composing ops would record.
 Tensor Tensor::softmax(int dim) const
 {
