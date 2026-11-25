@@ -20,33 +20,25 @@ using namespace std;
 class BPETokenizer
 {
 public:
-    // can init tokenizer from pre-trained vocab, or train a vocab:
-    BPETokenizer(int vs, string filename)
-    {
-        if (vs < 256)
-            throw invalid_argument("vocab size must be >= 256");
+    // starts as a plain byte tokenizer (256 tokens, no merges)
+    BPETokenizer() { reset(); }
 
-        vocab_size = vs;
-        ifstream in(filename, ios::binary);
-        if (!in)
-            throw runtime_error("cannot open " + filename);
-        train(string(istreambuf_iterator<char>(in), {}));
-    }
-
-    // load merges written by save()
-    BPETokenizer(const string &path);
+    // train() and load() both replace any merges the tokenizer already has
+    void train(const string &text, size_t vocab_size);
+    void load(const string &path); // merges written by save()
     void save(const string &path) const;
+
+    size_t vocab_size() const { return vocab.size(); }
     void print_vocab() const;
 
     vector<uint32_t> encode(const string &text);
     string decode(vector<uint32_t> tokens);
 
 private:
-    int vocab_size;
     vector<string> vocab;
 
     vector<pair<uint32_t, uint32_t>> merges;
 
+    void reset();
     void merge(vector<uint32_t> &t, pair<uint32_t, uint32_t> p, uint32_t id);
-    void train(string data);
 };

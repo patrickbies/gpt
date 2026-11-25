@@ -18,3 +18,6 @@ target_compile_options(gpt PRIVATE -Wall -Wextra)
 
 add_executable(tensor_test tests/tensor_test.cpp src/math/Tensor.cpp)
 target_compile_options(tensor_test PRIVATE -Wall -Wextra)
+
+add_executable(data_test tests/data_test.cpp src/bpe/bpe.cpp src/data/Dataset.cpp)
+target_compile_options(data_test PRIVATE -Wall -Wextra)
