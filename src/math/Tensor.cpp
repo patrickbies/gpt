@@ -1,5 +1,5 @@
-#include "Tensor.h"
-#include "Random.h"
+#include "math/Tensor.h"
+#include "math/Random.h"
 
 #include <algorithm>
 #include <cmath>

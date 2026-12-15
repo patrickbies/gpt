@@ -14,4 +14,5 @@ endif()
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 
 add_executable(gpt ${SOURCES})
+target_include_directories(gpt PRIVATE src) # every #include is written from src/, e.g. "nn/layers/MHA.h"
 target_compile_options(gpt PRIVATE -Wall -Wextra)

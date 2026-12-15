@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../math/Tensor.h"
+#include "math/Tensor.h"
 #include <stdexcept>
 #include <string>
 #include <utility>

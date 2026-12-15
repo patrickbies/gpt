@@ -1,4 +1,4 @@
-#include "bpe.h"
+#include "bpe/bpe.h"
 
 vector<uint32_t> BPETokenizer::encode(const string &text)
 {

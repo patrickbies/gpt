@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../Module.h"
+#include "nn/Module.h"
 #include <cmath>
 
 class Linear : public Module

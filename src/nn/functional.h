@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../math/Tensor.h"
+#include "math/Tensor.h"
 
 inline Tensor one_hot(const Tensor &ids, size_t n)
 {
