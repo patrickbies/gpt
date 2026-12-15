@@ -25,7 +25,6 @@ int main()
             tokenizer.train(data.tokenizer_sample(TOK_SAMPLE_BYTES), VOCAB_SIZE);
             tokenizer.save(TOK_PATH);
         }
-
     }
     catch (const exception &e)
     {
