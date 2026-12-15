@@ -16,3 +16,8 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_executable(gpt ${SOURCES})
 target_include_directories(gpt PRIVATE src) # every #include is written from src/, e.g. "nn/layers/MHA.h"
 target_compile_options(gpt PRIVATE -Wall -Wextra)
+
+# Apple's Accelerate framework (ships with macOS) provides the BLAS matmul in Tensor.cpp.
+# ACCELERATE_NEW_LAPACK selects its current BLAS interface instead of the deprecated one.
+target_link_libraries(gpt PRIVATE "-framework Accelerate")
+target_compile_definitions(gpt PRIVATE ACCELERATE_NEW_LAPACK)

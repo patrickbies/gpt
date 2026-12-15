@@ -1,11 +1,13 @@
 #include "math/Tensor.h"
 #include "math/Random.h"
 
+#include <Accelerate/Accelerate.h> // cblas_sgemm for matmul
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -344,6 +346,28 @@ Tensor operator/(float scalar, const Tensor &tensor) { return Tensor(Shape{}, {s
 
 // Linear algebra
 
+// How cblas_sgemm reads a matrix: row-major (NoTrans) or as the transpose of a row-major one (Trans),
+// with `ld` floats between the starts of consecutive stored rows.
+struct BlasMatrix
+{
+    CBLAS_TRANSPOSE trans;
+    size_t ld;
+};
+
+// Layout of the last two dims (r, c) of a non-empty tensor, if BLAS can read them in place.
+// A size-1 dim is never stepped along, so its stride can be anything.
+static optional<BlasMatrix> blas_layout(const Shape &shape, const Shape &strides)
+{
+    size_t r = shape.end()[-2], c = shape.back();
+    size_t s0 = strides.end()[-2], s1 = strides.back();
+
+    if ((c == 1 || s1 == 1) && (r == 1 || s0 >= c))
+        return BlasMatrix{CblasNoTrans, r == 1 ? c : s0};
+    if ((r == 1 || s0 == 1) && (c == 1 || s1 >= r))
+        return BlasMatrix{CblasTrans, c == 1 ? r : s1};
+    return nullopt;
+}
+
 Tensor Tensor::matmul(const Tensor &rhs) const
 {
     if (!defined() || !rhs.defined())
@@ -365,28 +389,32 @@ Tensor Tensor::matmul(const Tensor &rhs) const
     out_shape.push_back(m);
     Tensor out(out_shape);
 
-    size_t as0 = strides_[ndim() - 2], as1 = strides_.back();
-    size_t bs0 = rhs.strides_[rhs.ndim() - 2], bs1 = rhs.strides_.back();
-    const float *A = storage_->data();
-    const float *B = rhs.storage_->data();
-    float *O = out.storage_->data();
+    if (out.numel() > 0 && k > 0) // otherwise out is already the (all-zero or empty) answer
+    {
+        // An operand whose last two dims BLAS can't read in place (e.g. after transpose(0, 2)) is copied.
+        Tensor a = *this, b = rhs;
+        {
+            NoGrad no_grad; // the copies only feed the arithmetic; the graph below records *this and rhs
+            if (!blas_layout(a.shape_, a.strides_))
+                a = a.clone();
+            if (!blas_layout(b.shape_, b.strides_))
+                b = b.clone();
+        }
+        BlasMatrix la = *blas_layout(a.shape_, a.strides_), lb = *blas_layout(b.shape_, b.strides_);
 
-    walk(batch, broadcast_strides(a_batch, strides_, batch), offset_,
-         broadcast_strides(b_batch, rhs.strides_, batch), rhs.offset_,
-         [&](size_t bi, size_t pa, size_t pb)
-         {
-             float *o = O + bi * n * m;
+        const float *A = a.storage_->data();
+        const float *B = b.storage_->data();
+        float *O = out.storage_->data();
 
-             for (size_t i = 0; i < n; i++)
-                 for (size_t p = 0; p < k; p++)
-                 {
-                     float av = A[pa + i * as0 + p * as1];
-                     const float *b = B + pb + p * bs0;
-
-                     for (size_t j = 0; j < m; j++)
-                         o[i * m + j] += av * b[j * bs1];
-                 }
-         });
+        // One sgemm per batch entry: O = A @ B, beta = 0 overwrites O.
+        walk(batch, broadcast_strides(a_batch, a.strides_, batch), a.offset_,
+             broadcast_strides(b_batch, b.strides_, batch), b.offset_,
+             [&](size_t bi, size_t pa, size_t pb)
+             {
+                 cblas_sgemm(CblasRowMajor, la.trans, lb.trans, n, m, k, 1.0f, A + pa, la.ld, B + pb, lb.ld, 0.0f,
+                             O + bi * n * m, m);
+             });
+    }
 
     return record(out, {*this, rhs}, [a = Saved(*this), b = Saved(rhs)](const Tensor &g)
                   { return vector{g.matmul(b.get().transpose(-1, -2)), a.get().transpose(-1, -2).matmul(g)}; });
