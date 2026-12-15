@@ -1,6 +1,35 @@
 #pragma once
 
 #include "math/Tensor.h"
+#include <cmath>
+
+inline Tensor rope_table(size_t n, size_t d, float (*f)(float))
+{
+    vector<float> v(n * d);
+    for (size_t p = 0; p < n; p++)
+        for (size_t i = 0; i < d / 2; i++)
+            v[p * d + 2 * i] = v[p * d + 2 * i + 1] = f(p * powf(1e4f, -2.0f * i / d));
+    return Tensor({n, d}, v);
+}
+
+inline Tensor rope(const Tensor &x, const Tensor &cos_t, const Tensor &sin_t)
+{
+    Shape pairs = x.shape();
+    pairs.back() /= 2;
+    pairs.push_back(2);
+    const Tensor J({2, 2}, {0, 1, -1, 0});
+
+    return x * cos_t + x.reshape(pairs).matmul(J).reshape(x.shape()) * sin_t;
+}
+
+inline Tensor causal_mask(size_t n)
+{
+    vector<float> v(n * n, 0.0f);
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = i + 1; j < n; j++)
+            v[i * n + j] = -INFINITY;
+    return Tensor({n, n}, v);
+}
 
 inline Tensor one_hot(const Tensor &ids, size_t n)
 {
@@ -8,7 +37,8 @@ inline Tensor one_hot(const Tensor &ids, size_t n)
     const Tensor flat = ids.reshape({N});
     Tensor out = Tensor::zeros({N, n});
 
-    for (size_t i = 0; i < N; i++) {
+    for (size_t i = 0; i < N; i++)
+    {
         out.at({i, size_t(flat.at({i}))}) = 1;
     }
 
