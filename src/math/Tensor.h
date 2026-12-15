@@ -77,6 +77,7 @@ public:
     Tensor pow(float exponent) const;
     Tensor tanh() const;
     Tensor relu() const;
+    Tensor silu() const;
 
     // Reductions
     Tensor max(int dim, bool keepdim = false) const;

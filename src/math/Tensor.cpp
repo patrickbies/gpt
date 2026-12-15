@@ -519,6 +519,19 @@ Tensor Tensor::relu() const
                   { return vector{g * y.get().map([](float a) { return a > 0 ? 1.0f : 0.0f; })}; });
 }
 
+Tensor Tensor::silu() const
+{
+    return record(map([](float x) { return x / (1.0f + std::exp(-x)); }), {*this},
+                  [x = Saved(*this)](const Tensor &g)
+                  {
+                      return vector{g * x.get().map([](float a)
+                                                    {
+                                                        float s = 1.0f / (1.0f + std::exp(-a));
+                                                        return s * (1.0f + a * (1.0f - s));
+                                                    })};
+                  });
+}
+
 // One graph node with a hand-written backward, instead of the five that composing ops would record.
 Tensor Tensor::softmax(int dim) const
 {
