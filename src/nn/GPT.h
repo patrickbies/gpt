@@ -4,7 +4,6 @@
 #include "nn/TransformerBlock.h"
 #include "nn/layers/Embedding.h"
 #include "nn/layers/RMSNorm.h"
-#include <cmath>
 #include <stdexcept>
 
 class GPT : public Module

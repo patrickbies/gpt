@@ -1,7 +1,6 @@
 #pragma once
 
 #include "nn/Module.h"
-#include "nn/layers/Embedding.h"
 #include "nn/layers/MHA.h"
 #include "nn/layers/RMSNorm.h"
 #include "nn/layers/SwiGLU.h"
