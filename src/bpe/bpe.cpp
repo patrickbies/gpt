@@ -80,7 +80,7 @@ void BPETokenizer::train(const string &text, size_t vocab_size)
     }
 }
 
-// tok.bin is just the merges, in order, as native-endian uint32_t pairs
+// tok.bin is just the merges, in order, as uint32_t pairs
 void BPETokenizer::load(const string &path)
 {
     ifstream in(path, ios::binary);
