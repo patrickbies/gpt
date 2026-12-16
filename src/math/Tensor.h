@@ -93,6 +93,9 @@ public:
     // Normalization
     Tensor softmax(int dim = -1) const;
 
+    // Rotary position embedding over the last two dims {n, d}
+    Tensor rope(const Tensor &cos, const Tensor &sin) const;
+
 private:
     // Broadcasting elementwise op shared by + - * /
     template <class F>

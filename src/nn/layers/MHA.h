@@ -2,6 +2,7 @@
 
 #include "nn/Module.h"
 #include "nn/functional.h"
+#include "nn/layers/RMSNorm.h"
 #include <cmath>
 
 class MHA : public Module
@@ -12,6 +13,8 @@ public:
                                                      Kw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
                                                      Vw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
                                                      Wo(Tensor::randn({dim, dim}) * (sqrt(1.0f / dim) * out_scale)),
+                                                     q_norm_(dim / heads),
+                                                     k_norm_(dim / heads),
                                                      heads_(heads),
                                                      dim_(dim)
     {
@@ -32,8 +35,10 @@ public:
         s.back() = heads_;
         s.push_back(d);
 
-        Q = Q.reshape(s).transpose(-3, -2); // {B, heads_, n, d}
-        K = K.reshape(s).transpose(-3, -2);
+        // QK-norm: every head's queries and keys get unit RMS, so attention scores can't grow with Qw and Kw;
+        // the norms' gains still let attention sharpen.
+        Q = q_norm_.forward(Q.reshape(s)).transpose(-3, -2); // {B, heads_, n, d}
+        K = k_norm_.forward(K.reshape(s)).transpose(-3, -2);
         V = V.reshape(s).transpose(-3, -2);
 
         size_t n = x.shape()[x.ndim() - 2];
@@ -48,8 +53,8 @@ public:
             mask_ = causal_mask(n);
         }
 
-        Q = rope(Q, cos_, sin_);
-        K = rope(K, cos_, sin_);
+        Q = Q.rope(cos_, sin_);
+        K = K.rope(cos_, sin_);
 
         Tensor A = (Q.matmul(K.transpose(-1, -2)) / sqrtf(d) + mask_).softmax(-1);
 
@@ -60,10 +65,13 @@ public:
     void collect_parameters(vector<Tensor *> &out) override
     {
         out.insert(out.end(), {&Qw, &Kw, &Vw, &Wo});
+        q_norm_.collect_parameters(out);
+        k_norm_.collect_parameters(out);
     }
 
 private:
     Tensor Qw, Kw, Vw, Wo;
+    RMSNorm q_norm_, k_norm_; // over each head's d dims, shared by the heads
     size_t heads_, dim_;
     Tensor cos_, sin_;
     Tensor mask_;

@@ -13,16 +13,6 @@ inline Tensor rope_table(size_t n, size_t d, float (*f)(float))
     return Tensor({n, d}, v);
 }
 
-inline Tensor rope(const Tensor &x, const Tensor &cos_t, const Tensor &sin_t)
-{
-    Shape pairs = x.shape();
-    pairs.back() /= 2;
-    pairs.push_back(2);
-    const Tensor J({2, 2}, {0, 1, -1, 0});
-
-    return x * cos_t + x.reshape(pairs).matmul(J).reshape(x.shape()) * sin_t;
-}
-
 inline Tensor causal_mask(size_t n)
 {
     vector<float> v(n * n, 0.0f);

@@ -4,6 +4,8 @@
 cmake -S . -B build     # one-time setup: creates the build/ folder
 cmake --build build     # compile; run this after every change
 ./build/gpt             # run from the repo root: trains, keeps the best checkpoint, then writes a few stories
+
+caffeinate -is ./build/gpt 2>&1 | tee data/tinystories/train.log
 ```
 
 ## Data: TinyStories

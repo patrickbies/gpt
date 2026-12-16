@@ -697,6 +697,44 @@ Tensor Tensor::softmax(int dim) const
                   });
 }
 
+// One pass that maps (a, b) -> (a cos - b sin, b cos + a sin)
+Tensor Tensor::rope(const Tensor &cos, const Tensor &sin) const
+{
+    if (!defined() || !cos.defined() || !sin.defined())
+        throw logic_error("Undefined tensor");
+    if (ndim() < 2)
+        throw invalid_argument("rope needs at least 2 dimensions");
+
+    size_t n = shape_.end()[-2], d = shape_.back();
+    if (d % 2 != 0 || cos.shape_ != Shape{n, d} || sin.shape_ != Shape{n, d})
+        throw invalid_argument("rope needs an even last dim and {n, d} cos and sin tables");
+
+    const Tensor c = cos.contiguous(), s = sin.contiguous();
+    const float *ct = c.storage_->data() + c.offset_;
+    const float *st = s.storage_->data() + s.offset_;
+
+    Tensor out(shape_);
+    float *dst = out.storage_->data();
+    const float *src = storage_->data();
+    const size_t step = strides_.back();
+
+    Shape rows(shape_.begin(), shape_.end() - 1);
+    walk(rows, Shape(strides_.begin(), strides_.end() - 1), offset_, contiguous_strides(rows), 0,
+         [&](size_t r, size_t p, size_t)
+         {
+             const float *x = src + p, *cr = ct + (r % n) * d, *sr = st + (r % n) * d;
+             float *y = dst + r * d;
+             for (size_t i = 0; i < d; i += 2)
+             {
+                 float a = x[i * step], b = x[(i + 1) * step];
+                 y[i] = a * cr[i] - b * sr[i];
+                 y[i + 1] = b * cr[i + 1] + a * sr[i + 1];
+             }
+         });
+
+    return record(out, {*this}, [c, s](const Tensor &g) { return vector{g.rope(c, -s)}; });
+}
+
 // Autograd
 
 // Per thread, like PyTorch: a new thread starts with grad mode on.

@@ -37,6 +37,8 @@ public:
         norm_.collect_parameters(out);
     }
 
+    const Tensor &embedding() const { return embed_.weight(); }
+
 private:
     Embedding embed_;
     vector<TransformerBlock> blocks_;
