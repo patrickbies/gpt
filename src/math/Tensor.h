@@ -41,6 +41,9 @@ public:
     float *data();
     const float *data() const;
 
+    // The value of a one-element tensor, such as a loss.
+    float item() const;
+
     // Views / copies
     Tensor reshape(const Shape &shape) const;
     Tensor transpose(int dim1, int dim2) const;

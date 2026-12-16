@@ -249,6 +249,14 @@ float *Tensor::data()
     return p;
 }
 
+float Tensor::item() const
+{
+    if (numel() != 1)
+        throw invalid_argument("item() needs a tensor with exactly one element");
+
+    return (*storage_)[offset_];
+}
+
 // Views / copies
 
 // Shares storage when already contiguous, like PyTorch; otherwise copies first.
