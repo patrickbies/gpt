@@ -231,6 +231,24 @@ float &Tensor::at(initializer_list<size_t> indices)
     return x;
 }
 
+const float *Tensor::data() const
+{
+    if (!defined())
+        throw logic_error("Undefined tensor");
+
+    if (!is_contiguous())
+        throw logic_error("data() needs a contiguous tensor; call contiguous() first");
+
+    return storage_->data() + offset_;
+}
+
+float *Tensor::data()
+{
+    float *p = const_cast<float *>(as_const(*this).data());
+    ++*version_;
+    return p;
+}
+
 // Views / copies
 
 // Shares storage when already contiguous, like PyTorch; otherwise copies first.
@@ -505,12 +523,65 @@ Tensor Tensor::max(int dim, bool keepdim) const
                   });
 }
 
+constexpr size_t KERNEL_CHUNK = 1024;
+
+static void exp_kernel(float *dst, const float *src, size_t n)
+{
+    for (size_t i = 0; i < n; i += KERNEL_CHUNK)
+    {
+        int len = int(min(KERNEL_CHUNK, n - i));
+        vvexpf(dst + i, src + i, &len);
+    }
+}
+
+// sigmoid(x) = 1 / (1 + exp(-x))
+static void sigmoid_kernel(float *dst, const float *src, size_t n)
+{
+    float neg[KERNEL_CHUNK];
+
+    for (size_t i = 0; i < n; i += KERNEL_CHUNK)
+    {
+        int len = int(min(KERNEL_CHUNK, n - i));
+        for (int j = 0; j < len; j++)
+            neg[j] = -src[i + j];
+        vvexpf(dst + i, neg, &len);
+        for (int j = 0; j < len; j++)
+            dst[i + j] = 1.0f / (1.0f + dst[i + j]);
+    }
+}
+
+// silu(x) = x * sigmoid(x)
+static void silu_kernel(float *dst, const float *src, size_t n)
+{
+    sigmoid_kernel(dst, src, n);
+    for (size_t i = 0; i < n; i++)
+        dst[i] *= src[i];
+}
+
+// silu'(x) = s * (1 + x * (1 - s)), with s = sigmoid(x)
+static void silu_grad_kernel(float *dst, const float *src, size_t n)
+{
+    sigmoid_kernel(dst, src, n);
+    for (size_t i = 0; i < n; i++)
+        dst[i] *= 1.0f + src[i] * (1.0f - dst[i]);
+}
+
+// Runs a kernel over every element of t
+static Tensor elementwise(const Tensor &t, void (*kernel)(float *, const float *, size_t))
+{
+    NoGrad no_grad;
+    const Tensor c = t.contiguous();
+    Tensor out(c.shape());
+    kernel(out.data(), c.data(), c.numel());
+    return out;
+}
+
 // Elementwise math. Rules that need the output save `y` before record() attaches its node, so the
 // closure never points back at its own node (that cycle would leak the whole graph).
 
 Tensor Tensor::exp() const
 {
-    Tensor y = map([](float x) { return std::exp(x); });
+    Tensor y = elementwise(*this, exp_kernel);
     return record(y, {*this}, [y = Saved(y)](const Tensor &g) { return vector{g * y.get()}; });
 }
 
@@ -549,15 +620,8 @@ Tensor Tensor::relu() const
 
 Tensor Tensor::silu() const
 {
-    return record(map([](float x) { return x / (1.0f + std::exp(-x)); }), {*this},
-                  [x = Saved(*this)](const Tensor &g)
-                  {
-                      return vector{g * x.get().map([](float a)
-                                                    {
-                                                        float s = 1.0f / (1.0f + std::exp(-a));
-                                                        return s * (1.0f + a * (1.0f - s));
-                                                    })};
-                  });
+    return record(elementwise(*this, silu_kernel), {*this},
+                  [x = Saved(*this)](const Tensor &g) { return vector{g * elementwise(x.get(), silu_grad_kernel)}; });
 }
 
 // One graph node with a hand-written backward, instead of the five that composing ops would record.

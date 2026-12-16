@@ -2,6 +2,7 @@
 
 #include "math/Tensor.h"
 #include <cmath>
+#include <utility>
 
 inline Tensor rope_table(size_t n, size_t d, float (*f)(float))
 {
@@ -55,3 +56,36 @@ inline Tensor cross_entropy(const Tensor &logits, const Tensor &targets)
 
     return -(logp * one_hot(targets, logp.shape().back())).sum() / float(targets.numel());
 }
+
+inline float clip_grad_norm(const vector<Tensor *> &params, float max_norm)
+{
+    vector<Tensor> grads;
+    double sq = 0;
+
+    for (Tensor *p : params)
+    {
+        Tensor g = p->grad();
+        if (!g.defined())
+            continue;
+
+        const float *v = as_const(g).data();
+        for (size_t i = 0, n = g.numel(); i < n; i++)
+            sq += double(v[i]) * v[i];
+        grads.push_back(g);
+    }
+
+    float norm = float(sqrt(sq));
+    if (norm > max_norm)
+    {
+        float scale = max_norm / norm;
+        for (Tensor &g : grads)
+        {
+            float *v = g.data();
+            for (size_t i = 0, n = g.numel(); i < n; i++)
+                v[i] *= scale;
+        }
+    }
+
+    return norm;
+}
+

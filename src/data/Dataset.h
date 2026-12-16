@@ -1,12 +1,14 @@
 #pragma once
 
 #include "math/Tensor.h"
-#include <stdexcept>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 
 using namespace std;
+
+class BPETokenizer;
 
 enum class Split
 {
@@ -14,7 +16,6 @@ enum class Split
     val
 };
 
-// The corpus as raw text, split into train and val before any tokenizing.
 class Dataset
 {
 public:
@@ -23,15 +24,15 @@ public:
     const vector<string> &train() const { return train_; }
     const vector<string> &val() const { return val_; }
 
-    // slices of the train docs in proportion to their size, at most max_bytes in total
     string tokenizer_sample(size_t max_bytes) const;
 
-    pair<Tensor, Tensor> get_batch(Split, size_t /*batch_size*/, size_t /*block_size*/)
-    {
-        throw logic_error("Dataset::get_batch is not implemented yet");
-    }
+    void tokenize(BPETokenizer &tokenizer);
+
+    pair<Tensor, Tensor> get_batch(Split split, size_t batch_size, size_t block_size) const;
 
 private:
     vector<string> train_;
     vector<string> val_;
+    vector<vector<uint32_t>> train_ids_;
+    vector<vector<uint32_t>> val_ids_;
 };

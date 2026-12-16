@@ -36,6 +36,11 @@ public:
     float &at(initializer_list<size_t> indices);
     const float &at(initializer_list<size_t> indices) const;
 
+    // The numel() values of a contiguous tensor in row-major order; throws if it is not contiguous.
+    // Like at(), non-const data() counts as an in-place write.
+    float *data();
+    const float *data() const;
+
     // Views / copies
     Tensor reshape(const Shape &shape) const;
     Tensor transpose(int dim1, int dim2) const;
