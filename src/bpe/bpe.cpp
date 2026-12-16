@@ -1,26 +1,35 @@
 #include "bpe/bpe.h"
 
-vector<uint32_t> BPETokenizer::encode(const string &text)
+vector<uint32_t> BPETokenizer::encode(const string &text) const
 {
     vector<uint32_t> tokens;
-    tokens.reserve(text.size());
+    tokens.reserve(text.size() / 3);
 
-    for (unsigned char c : text)
-        tokens.push_back(c);
-
-    for (size_t i = 0; i < merges.size(); i++)
+    // Each run of text between EOTs is merged on its own: short runs stay in cache, and no merge can span an EOT.
+    vector<uint32_t> piece;
+    for (size_t start = 0;;)
     {
-        merge(tokens, merges[i], 256 + i);
-    }
+        size_t end = min(text.find(EOT, start), text.size());
 
-    return tokens;
+        piece.clear();
+        for (size_t i = start; i < end; i++)
+            piece.push_back((unsigned char)text[i]);
+        for (size_t i = 0; i < merges.size() && piece.size() > 1; i++)
+            merge(piece, merges[i], 256 + i);
+        tokens.insert(tokens.end(), piece.begin(), piece.end());
+
+        if (end == text.size())
+            return tokens;
+        tokens.push_back(eot());
+        start = end + EOT.size();
+    }
 }
 
-string BPETokenizer::decode(vector<uint32_t> tokens)
+string BPETokenizer::decode(const vector<uint32_t> &tokens) const
 {
     string res = "";
-    for (auto &a : tokens)
-        res += vocab[a];
+    for (uint32_t a : tokens)
+        res += a == eot() ? string(EOT) : vocab.at(a);
     return res;
 }
 
@@ -47,32 +56,49 @@ void BPETokenizer::reset()
 
 void BPETokenizer::train(const string &text, size_t vocab_size)
 {
-    if (vocab_size < 256)
-        throw invalid_argument("vocab size must be >= 256");
+    if (vocab_size < 257)
+        throw invalid_argument("vocab size must be >= 257: the 256 bytes and the end-of-text token");
 
     reset();
 
+    // An EOT in the text becomes BOUNDARY, and no pair that touches it is counted, so no merge spans stories.
+    constexpr uint32_t BOUNDARY = UINT32_MAX;
+    const size_t ids = vocab_size - 1; // every id in enc is a byte or a merge, so below this
     vector<uint32_t> enc;
     enc.reserve(text.size());
 
-    for (unsigned char c : text)
-        enc.push_back(c);
-
-    while (vocab.size() < vocab_size && enc.size() > 1)
+    for (size_t start = 0;;)
     {
-        vector<int> f(vocab_size * vocab_size, 0);
+        size_t end = min(text.find(EOT, start), text.size());
+        for (size_t i = start; i < end; i++)
+            enc.push_back((unsigned char)text[i]);
+        if (end == text.size())
+            break;
+        enc.push_back(BOUNDARY);
+        start = end + EOT.size();
+    }
+
+    vector<int> f(ids * ids);
+    while (vocab.size() < ids)
+    {
+        fill(f.begin(), f.end(), 0);
         pair<uint32_t, uint32_t> best;
         int c = -1;
 
         for (size_t i = 1; i < enc.size(); i++)
         {
-            int &x = f[(size_t)enc[i - 1] * vocab_size + enc[i]];
+            if (enc[i - 1] == BOUNDARY || enc[i] == BOUNDARY)
+                continue;
+
+            int &x = f[(size_t)enc[i - 1] * ids + enc[i]];
             if (++x < c)
                 continue;
 
             best = {enc[i - 1], enc[i]};
             c = x;
         }
+        if (c < 0) // no pairs left to merge
+            break;
 
         merges.push_back(best);
         vocab.push_back(vocab[best.first] + vocab[best.second]);
@@ -142,4 +168,5 @@ void BPETokenizer::print_vocab() const
 
         cout << "\"\n";
     }
+    cout << eot() << ": " << EOT << "\n";
 }

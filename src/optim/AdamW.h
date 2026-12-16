@@ -39,6 +39,9 @@ public:
             float *m = m_[i].data();
             float *v = v_[i].data();
 
+            // Only matrices decay
+            const float wd = params_[i]->ndim() >= 2 ? wd_ : 0.0f;
+
             for (size_t j = 0, n = params_[i]->numel(); j < n; j++)
             {
                 m[j] = beta1_ * m[j] + (1 - beta1_) * gd[j];
@@ -47,7 +50,7 @@ public:
                 const float m_hat = m[j] / bc1;
                 const float v_hat = v[j] / bc2;
 
-                p[j] -= lr_ * wd_ * p[j];
+                p[j] -= lr_ * wd * p[j];
                 p[j] -= lr_ * m_hat / (std::sqrt(v_hat) + eps_);
             }
         }

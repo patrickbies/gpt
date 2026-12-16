@@ -29,15 +29,24 @@ static_assert(WARMUP + 1 < MAX_STEPS); // leaves at least two steps for the deca
 
 constexpr size_t LOG_EVERY = 50;
 constexpr size_t EVAL_EVERY = 250;
-constexpr size_t EVAL_BATCHES = 20;
-constexpr size_t SAMPLE_TOKENS = 300;
+constexpr size_t EVAL_WINDOWS = 800; // val windows of BLOCK_SIZE tokens, about 1100 stories
+constexpr size_t SAMPLE_STORIES = 3;
+constexpr size_t SAMPLE_TOKENS = 400; // the most tokens a story gets before it is cut off
 constexpr float TEMPERATURE = 0.8f;
 
+constexpr float BETA2 = 0.95f;
+constexpr float WEIGHT_DECAY = 0.1f;
+
 constexpr size_t TOK_SAMPLE_BYTES = 5 * 1e6;
-constexpr double VAL_FRAC = 0.1;
-const vector<string> CORPUS = {"data/shakespeare.txt"};
-const string TOK_PATH = "data/tok.bin";
-const string CKPT_PATH = "data/gpt.bin";
+
+// train.txt and val.txt come from scripts/prepare_tinystories.py; the rest is built from them.
+const string DATA_DIR = "data/tinystories/";
+const string TRAIN_TEXT = DATA_DIR + "train.txt";
+const string VAL_TEXT = DATA_DIR + "val.txt";
+const string TOK_PATH = DATA_DIR + "tok.bin";
+const string TRAIN_BIN = DATA_DIR + "train.bin";
+const string VAL_BIN = DATA_DIR + "val.bin";
+const string CKPT_PATH = DATA_DIR + "gpt.bin";
 
 static float lr_schedule(size_t step)
 {
@@ -48,29 +57,30 @@ static float lr_schedule(size_t step)
     return LR_MIN + 0.5f * (LR_MAX - LR_MIN) * (1.0f + cosf(numbers::pi_v<float> * progress));
 }
 
-// Mean loss over EVAL_BATCHES random val batches.
+// Mean loss over the first EVAL_WINDOWS windows of the val split: the same tokens at every eval, so the
+// numbers are comparable across steps, and across runs with the same BLOCK_SIZE.
 static float val_loss(GPT &model, const Dataset &data)
 {
     NoGrad no_grad;
-    float sum = 0;
-    for (size_t i = 0; i < EVAL_BATCHES; i++)
+    double sum = 0;
+    for (size_t first = 0; first < EVAL_WINDOWS; first += BATCH_SIZE)
     {
-        auto [X, Y] = data.get_batch(Split::val, BATCH_SIZE, BLOCK_SIZE);
-        sum += cross_entropy(model.forward(X), Y).item();
+        size_t count = min(BATCH_SIZE, EVAL_WINDOWS - first);
+        auto [X, Y] = data.get_fixed_batch(Split::val, first, count, BLOCK_SIZE);
+        sum += cross_entropy(model.forward(X), Y).item() * count;
     }
-    return sum / EVAL_BATCHES;
+    return float(sum / EVAL_WINDOWS);
 }
 
-// Continues prompt by n tokens, each sampled from the model's next-token distribution at temperature
-static string generate(GPT &model, BPETokenizer &tokenizer, const string &prompt, size_t n, float temperature)
+// Samples a new story: starts from the end-of-text token, as if a story had just ended, and samples
+// each next token at temperature until the model ends the story or max_tokens are out.
+static string generate_story(GPT &model, const BPETokenizer &tokenizer, size_t max_tokens, float temperature)
 {
     NoGrad no_grad;
-    vector<uint32_t> ids = tokenizer.encode(prompt);
-    if (ids.empty())
-        throw invalid_argument("generate() needs a non-empty prompt");
+    vector<uint32_t> ids = {tokenizer.eot()};
 
     vector<double> weights(VOCAB_SIZE);
-    for (size_t i = 0; i < n; i++)
+    while (ids.size() <= max_tokens)
     {
         size_t len = min(ids.size(), BLOCK_SIZE);
         const Tensor logits = model.forward(Tensor({1, len}, vector<float>(ids.end() - len, ids.end())));
@@ -79,37 +89,63 @@ static string generate(GPT &model, BPETokenizer &tokenizer, const string &prompt
         float top = *max_element(last, last + VOCAB_SIZE);
         for (size_t v = 0; v < VOCAB_SIZE; v++)
             weights[v] = exp((last[v] - top) / temperature);
-        ids.push_back(uint32_t(discrete_distribution<size_t>(weights.begin(), weights.end())(Random::engine())));
+        uint32_t next = uint32_t(discrete_distribution<size_t>(weights.begin(), weights.end())(Random::engine()));
+        if (next == tokenizer.eot())
+            break;
+        ids.push_back(next);
     }
-    return tokenizer.decode(ids);
+    return tokenizer.decode(vector<uint32_t>(ids.begin() + 1, ids.end()));
+}
+
+// True if out is missing or older than any of the files it is made from.
+static bool stale(const string &out, const vector<string> &inputs)
+{
+    if (!filesystem::exists(out))
+        return true;
+    auto built = filesystem::last_write_time(out);
+    return any_of(inputs.begin(), inputs.end(), [&](const string &in) { return filesystem::last_write_time(in) > built; });
 }
 
 int main()
 {
     try
     {
-        Dataset data(CORPUS, VAL_FRAC);
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+
+        for (const string &path : {TRAIN_TEXT, VAL_TEXT})
+            if (!filesystem::exists(path))
+                throw runtime_error("missing " + path +
+                                    ": run python3 scripts/prepare_tinystories.py <TinyStories_all_data folder> first");
 
         BPETokenizer tokenizer;
         if (filesystem::exists(TOK_PATH))
             tokenizer.load(TOK_PATH);
         if (tokenizer.vocab_size() != VOCAB_SIZE)
         {
-            tokenizer.train(data.tokenizer_sample(TOK_SAMPLE_BYTES), VOCAB_SIZE);
+            printf("training a %zu-token tokenizer on the start of %s\n", VOCAB_SIZE, TRAIN_TEXT.c_str());
+            tokenizer.train(Dataset::text_sample(TRAIN_TEXT, TOK_SAMPLE_BYTES), VOCAB_SIZE);
             tokenizer.save(TOK_PATH);
         }
 
-        data.tokenize(tokenizer);
+        // Token files are rebuilt whenever their text or the tokenizer is newer.
+        for (auto [text, bin] : {pair{TRAIN_TEXT, TRAIN_BIN}, pair{VAL_TEXT, VAL_BIN}})
+            if (stale(bin, {text, TOK_PATH}))
+            {
+                printf("tokenizing %s into %s\n", text.c_str(), bin.c_str());
+                Dataset::build(text, bin, tokenizer);
+            }
+
+        Dataset data(TRAIN_BIN, VAL_BIN);
+        printf("%.1fM train tokens, %.1fM val tokens\n", data.size(Split::train) / 1e6, data.size(Split::val) / 1e6);
 
         GPT model = GPT(VOCAB_SIZE, EMBEDDING_DIMENSION, NUM_HEADS, HIDDEN, TRANSFORMER_BLOCKS);
-        AdamW opt = AdamW(model.parameters());
+        AdamW adam = AdamW(model.parameters(), LR_MAX, 0.9f, BETA2, 1e-8f, WEIGHT_DECAY);
 
-        setvbuf(stdout, nullptr, _IOLBF, 0);
-    
         size_t n_params = 0;
         for (Tensor *p : model.parameters())
             n_params += p->numel();
-        printf("%.2fM parameters, %zu steps of %zu tokens\n", n_params / 1e6, MAX_STEPS, BATCH_SIZE * BLOCK_SIZE);
+        printf("%.2fM parameters, %zu steps of %zu tokens (%.0fM in all)\n", n_params / 1e6, MAX_STEPS,
+               BATCH_SIZE * BLOCK_SIZE, MAX_STEPS * BATCH_SIZE * BLOCK_SIZE / 1e6);
 
         using Clock = chrono::steady_clock;
         auto ms_since = [](Clock::time_point t) { return chrono::duration<double, milli>(Clock::now() - t).count(); };
@@ -122,7 +158,7 @@ int main()
 
         for (size_t step = 0; step < MAX_STEPS; step++) {
             auto step_start = Clock::now();
-            opt.set_lr(lr_schedule(step));
+            adam.set_lr(lr_schedule(step));
 
             auto [X, Y] = data.get_batch(Split::train, BATCH_SIZE, BLOCK_SIZE);
             Tensor logits = model.forward(X);
@@ -132,7 +168,7 @@ int main()
             loss.backward();
 
             float norm = clip_grad_norm(model.parameters(), 1.0);
-            opt.step();
+            adam.step();
             train_ms += ms_since(step_start);
 
             size_t done = step + 1;
@@ -166,8 +202,10 @@ int main()
 
         if (best_step > 0)
             model.load(CKPT_PATH);
-        printf("\n--- sample from the step %zu model, temperature %.1f ---\n%s\n", best_step ? best_step : MAX_STEPS,
-               TEMPERATURE, generate(model, tokenizer, "\n", SAMPLE_TOKENS, TEMPERATURE).c_str());
+        for (size_t i = 0; i < SAMPLE_STORIES; i++)
+            printf("\n--- story %zu from the step %zu model, temperature %.1f ---\n%s\n", i + 1,
+                   best_step ? best_step : MAX_STEPS, TEMPERATURE,
+                   generate_story(model, tokenizer, SAMPLE_TOKENS, TEMPERATURE).c_str());
     }
     catch (const exception &e)
     {
