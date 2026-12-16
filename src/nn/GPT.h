@@ -15,7 +15,7 @@ public:
     {
         blocks_.reserve(layers);
         for (size_t i = 0; i < layers; i++)
-            blocks_.emplace_back(heads, dim, hidden);
+            blocks_.emplace_back(heads, dim, hidden, layers);
     }
 
     Tensor forward(const Tensor &ids) override

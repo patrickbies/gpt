@@ -13,18 +13,18 @@
 #include <numbers>
 #include <random>
 
-constexpr size_t VOCAB_SIZE = 1024;
-constexpr size_t EMBEDDING_DIMENSION = 128;
-constexpr size_t NUM_HEADS = 4;
-constexpr size_t TRANSFORMER_BLOCKS = 4;
-constexpr size_t HIDDEN = 384;
+constexpr size_t VOCAB_SIZE = 2048;
+constexpr size_t EMBEDDING_DIMENSION = 192;
+constexpr size_t NUM_HEADS = 6;
+constexpr size_t TRANSFORMER_BLOCKS = 6;
+constexpr size_t HIDDEN = 512;
 
 constexpr size_t BATCH_SIZE = 16;
-constexpr size_t BLOCK_SIZE = 128;
-constexpr size_t MAX_STEPS = 2000;
-constexpr size_t WARMUP = 100;
-constexpr float LR_MAX = 3e-4f;
-constexpr float LR_MIN = 3e-5f;
+constexpr size_t BLOCK_SIZE = 256;
+constexpr size_t MAX_STEPS = 1e4;
+constexpr size_t WARMUP = 300;
+constexpr float LR_MAX = 1e-3f;
+constexpr float LR_MIN = 1e-4f;
 static_assert(WARMUP + 1 < MAX_STEPS); // leaves at least two steps for the decay
 
 constexpr size_t LOG_EVERY = 50;

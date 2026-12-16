@@ -7,32 +7,25 @@
 class MHA : public Module
 {
 public:
-    MHA(size_t heads, size_t dim) : Qw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
-                                    Kw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
-                                    Vw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
-                                    Qb(Tensor::zeros({dim})),
-                                    Kb(Tensor::zeros({dim})),
-                                    Vb(Tensor::zeros({dim})),
-                                    Wo(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
-                                    Bo(Tensor::zeros({dim})),
-                                    heads_(heads),
-                                    dim_(dim)
+    // out_scale multiplies the init of Wo, the projection that writes into the residual stream.
+    MHA(size_t heads, size_t dim, float out_scale) : Qw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
+                                                     Kw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
+                                                     Vw(Tensor::randn({dim, dim}) * sqrt(1.0f / dim)),
+                                                     Wo(Tensor::randn({dim, dim}) * (sqrt(1.0f / dim) * out_scale)),
+                                                     heads_(heads),
+                                                     dim_(dim)
     {
         Qw.requires_grad();
-        Qb.requires_grad();
         Kw.requires_grad();
-        Kb.requires_grad();
         Vw.requires_grad();
-        Vb.requires_grad();
         Wo.requires_grad();
-        Bo.requires_grad();
     }
 
     Tensor forward(const Tensor &x) override
     {
-        Tensor Q = x.matmul(Qw) + Qb;
-        Tensor K = x.matmul(Kw) + Kb;
-        Tensor V = x.matmul(Vw) + Vb;
+        Tensor Q = x.matmul(Qw);
+        Tensor K = x.matmul(Kw);
+        Tensor V = x.matmul(Vw);
 
         size_t d = dim_ / heads_;
         Shape s = x.shape();
@@ -61,16 +54,16 @@ public:
         Tensor A = (Q.matmul(K.transpose(-1, -2)) / sqrtf(d) + mask_).softmax(-1);
 
         Tensor out = A.matmul(V).transpose(-3, -2).reshape(x.shape());
-        return out.matmul(Wo) + Bo;
+        return out.matmul(Wo);
     }
 
     void collect_parameters(vector<Tensor *> &out) override
     {
-        out.insert(out.end(), {&Qw, &Qb, &Kw, &Kb, &Vw, &Vb, &Wo, &Bo});
+        out.insert(out.end(), {&Qw, &Kw, &Vw, &Wo});
     }
 
 private:
-    Tensor Qw, Kw, Vw, Qb, Kb, Vb, Wo, Bo;
+    Tensor Qw, Kw, Vw, Wo;
     size_t heads_, dim_;
     Tensor cos_, sin_;
     Tensor mask_;

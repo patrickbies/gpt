@@ -76,19 +76,63 @@ static Shape broadcast_strides(const Shape &shape, const Shape &strides, const S
     return result;
 }
 
-// Visits every index of `shape` in row-major order, calling f(i, pa, pb) where i is the flat
-// index and pa / pb are storage positions under strides sa / sb.
+// Visits every index of `full_shape` in row-major order, calling f(i, pa, pb) where i is the flat
+// index and pa / pb are storage positions under strides full_sa / full_sb.
 template <class F>
-static void walk(const Shape &shape, const Shape &sa, size_t pa, const Shape &sb, size_t pb, F f)
+static void walk(const Shape &full_shape, const Shape &full_sa, size_t pa, const Shape &full_sb, size_t pb, F f)
 {
-    vector<size_t> idx(shape.size(), 0);
-    size_t n = product(shape);
+    size_t n = product(full_shape);
+    if (n == 0)
+        return;
 
-    for (size_t i = 0; i < n; i++)
+    Shape shape, sa, sb;
+    for (size_t d = 0; d < full_shape.size(); d++)
     {
-        f(i, pa, pb);
+        size_t len = full_shape[d];
+        if (len == 1)
+            continue;
 
-        for (size_t d = shape.size(); d-- > 0;)
+        bool merges = !shape.empty() && sa.back() == full_sa[d] * len && sb.back() == full_sb[d] * len;
+        if (merges)
+        {
+            shape.back() *= len;
+            sa.back() = full_sa[d];
+            sb.back() = full_sb[d];
+        }
+        else
+        {
+            shape.push_back(len);
+            sa.push_back(full_sa[d]);
+            sb.push_back(full_sb[d]);
+        }
+    }
+
+    if (shape.empty()) // a single element
+    {
+        f(0, pa, pb);
+        return;
+    }
+
+    size_t outer = shape.size() - 1;
+    size_t row = shape[outer], ra = sa[outer], rb = sb[outer];
+    vector<size_t> idx(outer, 0);
+
+    for (size_t i = 0; i < n; i += row)
+    {
+        if (ra == 1 && rb == 1)
+            for (size_t j = 0; j < row; j++)
+                f(i + j, pa + j, pb + j);
+        else if (ra == 1 && rb == 0)
+            for (size_t j = 0; j < row; j++)
+                f(i + j, pa + j, pb);
+        else if (ra == 0 && rb == 1)
+            for (size_t j = 0; j < row; j++)
+                f(i + j, pa, pb + j);
+        else
+            for (size_t j = 0; j < row; j++)
+                f(i + j, pa + j * ra, pb + j * rb);
+
+        for (size_t d = outer; d-- > 0;)
         {
             pa += sa[d];
             pb += sb[d];

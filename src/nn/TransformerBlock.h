@@ -4,16 +4,19 @@
 #include "nn/layers/MHA.h"
 #include "nn/layers/RMSNorm.h"
 #include "nn/layers/SwiGLU.h"
+#include <cmath>
 
 using namespace std;
 
 class TransformerBlock : public Module
 {
 public:
-    TransformerBlock(size_t heads, size_t dim, size_t hidden) : norm1_(dim),
-                                                                norm2_(dim),
-                                                                mha_(heads, dim),
-                                                                mlp_(dim, hidden)
+    // layers is the model's total block count, which sets the init scale of the residual projections.
+    TransformerBlock(size_t heads, size_t dim, size_t hidden, size_t layers)
+        : norm1_(dim),
+          norm2_(dim),
+          mha_(heads, dim, residual_scale(layers)),
+          mlp_(dim, hidden, residual_scale(layers))
     {
     }
 
@@ -37,6 +40,8 @@ public:
     }
 
 private:
+    static float residual_scale(size_t layers) { return 1.0f / sqrtf(2.0f * float(layers)); }
+
     RMSNorm norm1_, norm2_;
     MHA mha_;
     SwiGLU mlp_;
