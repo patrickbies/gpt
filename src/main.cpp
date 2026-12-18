@@ -14,22 +14,24 @@
 #include <random>
 
 constexpr size_t VOCAB_SIZE = 2048;
-constexpr size_t EMBEDDING_DIMENSION = 256;
-constexpr size_t NUM_HEADS = 4;
-constexpr size_t TRANSFORMER_BLOCKS = 6;
-constexpr size_t HIDDEN = 688;
+constexpr size_t EMBEDDING_DIMENSION = 384;
+constexpr size_t NUM_HEADS = 6;
+constexpr size_t TRANSFORMER_BLOCKS = 8;
+constexpr size_t HIDDEN = 1024;
 
-constexpr size_t BATCH_SIZE = 8;
+constexpr size_t BATCH_SIZE = 16;
 constexpr size_t BLOCK_SIZE = 256;
-constexpr size_t MAX_STEPS = 88000;
+constexpr size_t MAX_STEPS = 80000;
 constexpr size_t WARMUP = 1000;
-constexpr float LR_MAX = 1.5e-3f;
-constexpr float MUON_LR = 0.01f;
+constexpr float LR_MAX = 2e-3f;
+constexpr float MUON_LR = 0.015f;
 static_assert(WARMUP < MAX_STEPS);
 
 constexpr size_t LOG_EVERY = 250;
 constexpr size_t EVAL_EVERY = 2000;
 constexpr size_t EVAL_WINDOWS = 800;
+constexpr size_t EVAL_BATCH_SIZE = 32;
+constexpr size_t SAMPLE_EVERY = 1000;
 constexpr size_t SAMPLE_STORIES = 3;
 constexpr size_t SAMPLE_TOKENS = 400;
 constexpr float TEMPERATURE = 0.8f;
@@ -64,9 +66,9 @@ static float val_loss(GPT &model, const Dataset &data)
 {
     NoGrad no_grad;
     double sum = 0;
-    for (size_t first = 0; first < EVAL_WINDOWS; first += BATCH_SIZE)
+    for (size_t first = 0; first < EVAL_WINDOWS; first += EVAL_BATCH_SIZE)
     {
-        size_t count = min(BATCH_SIZE, EVAL_WINDOWS - first);
+        size_t count = min(EVAL_BATCH_SIZE, EVAL_WINDOWS - first);
         auto [X, Y] = data.get_fixed_batch(Split::val, first, count, BLOCK_SIZE);
         sum += cross_entropy(model.forward(X), Y).item() * count;
     }
@@ -212,6 +214,10 @@ int main()
                 }
                 printf("\n");
             }
+
+            if (done % SAMPLE_EVERY == 0 && !last)
+                printf("--- step %zu sample ---\n%s\n---\n", done,
+                       generate_story(model, tokenizer, SAMPLE_TOKENS, TEMPERATURE, MIN_P).c_str());
         }
 
         printf("\ntrained in %.1f min; best val loss %.3f at step %zu\n", ms_since(start) / 60000, best_val,
